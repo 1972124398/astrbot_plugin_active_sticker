@@ -286,10 +286,30 @@ class StickerLibrary:
         return item
 
     def delete(self, item):
-        items = dict(self.items)
-        del items[item.id]
-        self.commit(items)
-        self.path(item).unlink(missing_ok=True)
+        if item.id not in self.items:
+            raise KeyError(item.id)
+        _, failures = self.delete_many([item.id])
+        if failures:
+            raise failures[item.id]
+
+    def delete_many(self, ids):
+        deleted = []
+        failures = {}
+        items = self.items.copy()
+        for ident in dict.fromkeys(ids):
+            item = items.get(ident)
+            if item is None:
+                continue
+            try:
+                self.path(item).unlink(missing_ok=True)
+            except OSError as error:
+                failures[ident] = error
+            else:
+                del items[ident]
+                deleted.append(ident)
+        if deleted:
+            self.commit(items)
+        return deleted, failures
 
     def catalog(self, pack_id=None):
         lines = ["# 主动表情 · 表情库", ""]

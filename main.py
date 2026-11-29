@@ -660,7 +660,7 @@ class ActiveSticker(Star):
                         "recognized_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     }
                     latest = self.library.items.get(ident)
-                    if latest is not None:
+                    if latest is not None and self.pending.get(ident) is item:
                         # Organizing a picture preserves the recognition; manual wording still wins.
                         keys = ("description", "use_when", "tags", "categories")
                         unchanged = all(getattr(latest, key) == getattr(item, key) for key in keys)
@@ -669,10 +669,11 @@ class ActiveSticker(Star):
                 if self.library.items.get(ident) is item:
                     self.index_errors[ident] = f"识图失败（{type(error).__name__}），可重试或手动填写"
             finally:
-                self.pending.pop(ident, None)
-                latest = self.library.items.get(ident)
-                if latest is not None and latest is not item and latest.enabled and not latest.description:
-                    self.queue_index([latest])
+                if self.pending.get(ident) is item:
+                    self.pending.pop(ident)
+                    latest = self.library.items.get(ident)
+                    if latest is not None and latest is not item and latest.enabled and not latest.description:
+                        self.queue_index([latest])
 
     async def web_settings(self):
         providers = []
@@ -797,15 +798,30 @@ class ActiveSticker(Star):
 
     async def web_delete(self):
         data = await request.json(default={})
-        item = (
-            self.library.items.get(data["id"])
-            if isinstance(data, dict) and isinstance(data.get("id"), str)
-            else None
-        )
-        if not item:
-            return error_response("找不到图片", status_code=404)
-        self.library.delete(item)
-        self.index_errors.pop(item.id, None)
+        batch = isinstance(data, dict) and "ids" in data
+        if batch:
+            ids = data["ids"]
+            if not isinstance(ids, list) or not ids or not all(isinstance(ident, str) and ident for ident in ids):
+                return error_response("请选择要删除的图片", status_code=400)
+        else:
+            ident = data.get("id") if isinstance(data, dict) else None
+            if not isinstance(ident, str) or ident not in self.library.items:
+                return error_response("找不到图片", status_code=404)
+            ids = [ident]
+        try:
+            deleted, failures = self.library.delete_many(ids)
+        except OSError:
+            logger.exception("主动表情保存删除结果失败")
+            return error_response("无法保存删除结果，请重试", status_code=500)
+        for ident in deleted:
+            self.pending.pop(ident, None)
+            self.index_errors.pop(ident, None)
+        if failures:
+            logger.warning("主动表情图片删除失败：%s", failures)
+        if batch:
+            return json_response({"deleted": deleted, "failed": list(failures)})
+        if failures:
+            return error_response("无法删除图片，请重试", status_code=500)
         return json_response({"deleted": True})
 
     async def web_index(self):

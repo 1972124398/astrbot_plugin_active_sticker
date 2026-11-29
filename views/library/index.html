@@ -71,6 +71,7 @@
       <button id="select-visible" type="button">选当前显示</button><button id="invert-selection" type="button">反选筛选结果</button>
       <select id="move-pack" aria-label="移动到风格包"></select><button id="move-selected" type="button">移动</button>
       <button id="enable-selected" type="button">启用</button><button id="disable-selected" type="button">停用</button><button id="clear-selected" type="button">清空选择</button>
+      <button id="delete-selected" type="button" class="danger" disabled>删除所选</button>
     </section>
     <p id="selection-hint" class="muted selection-hint" role="status">勾选第一张后，按住 Shift 点击最后一张可连选；手机可用「连续选择」。切换筛选或排序会清空选择。</p>
     <div id="gallery" class="gallery"></div>
@@ -126,6 +127,14 @@
     </div>
   </section>
 </main>
+<dialog id="batch-delete-dialog" aria-labelledby="batch-delete-title" aria-describedby="batch-delete-message">
+  <h2 id="batch-delete-title">删除所选图片</h2>
+  <p id="batch-delete-message"></p>
+  <form method="dialog" class="actions footer">
+    <button type="submit" autofocus>取消</button>
+    <button id="confirm-batch-delete" type="button" class="danger">确认删除</button>
+  </form>
+</dialog>
 <dialog id="editor">
   <div id="edit-form">
     <div class="editor-head"><h2 id="image-name"></h2><button id="close" type="button" aria-label="关闭">×</button></div>

@@ -973,3 +973,58 @@ class StickerTest(unittest.IsolatedAsyncioTestCase):
             request.json.return_value = {"id": pack["id"]}
             self.assertEqual((await self.plugin.web_delete_pack()).status_code, 200)
             self.assertTrue(self.library.path(self.item).is_file())
+
+    async def test_batch_delete_removes_only_selected_images_and_updates_the_index_once(self):
+        data = sticker_image("blue")
+        other, _ = self.library.add("蓝.png", data, inspect_image(data))
+        data = sticker_image("green")
+        kept, _ = self.library.add("绿.png", data, inspect_image(data))
+        kept = self.library.update(kept, description="保留")
+        self.library.path(other).unlink()
+        self.plugin.pending[other.id] = other
+        self.plugin.index_errors[self.item.id] = "旧错误"
+        ids = [self.item.id, other.id, self.item.id, "already-deleted"]
+        request = SimpleNamespace(json=AsyncMock(return_value={"ids": ids}))
+
+        with (
+            patch("astrbot_plugin_active_sticker.main.request", request),
+            patch.object(self.library, "commit", wraps=self.library.commit) as commit,
+        ):
+            response = await self.plugin.web_delete()
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads(response.body), {"deleted": [self.item.id, other.id], "failed": []})
+            self.assertEqual(json.loads((await self.plugin.web_delete()).body), {"deleted": [], "failed": []})
+            commit.assert_called_once()
+
+        self.assertFalse(self.library.path(self.item).exists())
+        self.assertTrue(self.library.path(kept).is_file())
+        self.assertEqual(set(self.library.items), {kept.id})
+        self.assertEqual(set(self.library.search_index.items), {kept.id})
+        self.assertEqual(set(StickerLibrary(self.library.root).items), {kept.id})
+        self.assertFalse(self.plugin.pending)
+        self.assertFalse(self.plugin.index_errors)
+
+    async def test_batch_delete_reports_failed_files_and_preserves_single_delete(self):
+        data = sticker_image("blue")
+        other, _ = self.library.add("蓝.png", data, inspect_image(data))
+        original_unlink = Path.unlink
+
+        def fail_one_file(path, **kwargs):
+            if path == self.library.path(other):
+                raise PermissionError("locked")
+            original_unlink(path, **kwargs)
+
+        request = SimpleNamespace(json=AsyncMock(return_value={"ids": [self.item.id, {}]}))
+        with patch("astrbot_plugin_active_sticker.main.request", request):
+            self.assertEqual((await self.plugin.web_delete()).status_code, 400)
+            self.assertTrue(self.library.path(self.item).is_file())
+            request.json.return_value = {"ids": [self.item.id, other.id]}
+            with patch.object(Path, "unlink", fail_one_file):
+                response = await self.plugin.web_delete()
+            self.assertEqual(json.loads(response.body), {"deleted": [self.item.id], "failed": [other.id]})
+            self.assertIn(other.id, self.library.items)
+            self.assertTrue(self.library.path(other).is_file())
+            request.json.return_value = {"id": other.id}
+            self.assertEqual(json.loads((await self.plugin.web_delete()).body), {"deleted": True})
+            self.assertFalse(self.library.path(other).exists())
+            self.assertEqual((await self.plugin.web_delete()).status_code, 404)

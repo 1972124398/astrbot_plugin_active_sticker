@@ -3,6 +3,7 @@ const bridge = window.AstrBotPluginView;
 const $ = (id) => document.getElementById(id);
 const editor = $("editor");
 const gallery = $("gallery");
+const batchDeleteDialog = $("batch-delete-dialog");
 let items = [];
 let selection;
 let timer;
@@ -14,6 +15,7 @@ let packs = [];
 let activePack = "";
 let editingPack;
 let organizing = false;
+let batchDeleteIds = [];
 let selectionMode = false;
 let rangeSelecting = false;
 let selectionAnchor = null;
@@ -179,7 +181,7 @@ function updateSelection() {
   $("selected-count").textContent = "已选 " + selected.size + " 张" + (selected.size > inFilter ? "（含 " + (selected.size - inFilter) + " 张筛选外图片）" : "");
   $("select-all").checked = filtered.length > 0 && filtered.every((item) => selected.has(item.id));
   $("select-all").indeterminate = filtered.some((item) => selected.has(item.id)) && !$("select-all").checked;
-  for (const id of ["move-selected", "enable-selected", "disable-selected", "clear-selected"]) {
+  for (const id of ["move-selected", "enable-selected", "disable-selected", "clear-selected", "delete-selected"]) {
     $(id).disabled = !selected.size || organizing;
   }
   for (const id of ["select-all", "selection-mode", "range-select", "select-visible", "invert-selection"]) {
@@ -487,26 +489,45 @@ $("invert-selection").addEventListener("click", () => {
   rangeSelecting = false;
   updateSelection();
 });
-async function organize(payload) {
-  if (organizing || !selected.size) return;
+async function updateSelected(run, ids = [...selected]) {
+  if (organizing || !ids.length) return;
   organizing = true;
   selectionAnchor = null;
   rangeSelecting = false;
   updateSelection();
-  const ids = [...selected];
   try {
-    await bridge.apiPost("organize", { ids, ...payload });
-    for (const id of ids) selected.delete(id);
-    report("已整理 " + ids.length + " 张表情");
+    await run(ids);
     await refresh();
   } finally {
     organizing = false;
     updateSelection();
   }
 }
+function organize(payload) {
+  return updateSelected(async (ids) => {
+    await bridge.apiPost("organize", { ids, ...payload });
+    for (const id of ids) selected.delete(id);
+    report("已整理 " + ids.length + " 张表情");
+  });
+}
 $("move-selected").addEventListener("click", () => action(() => organize({ pack_id: $("move-pack").value })));
 $("enable-selected").addEventListener("click", () => action(() => organize({ enabled: true })));
 $("disable-selected").addEventListener("click", () => action(() => organize({ enabled: false })));
+$("delete-selected").addEventListener("click", () => {
+  batchDeleteIds = [...selected];
+  $("batch-delete-message").textContent = "将永久删除所选的 " + batchDeleteIds.length + " 张图片及其描述。";
+  batchDeleteDialog.showModal();
+});
+$("confirm-batch-delete").addEventListener("click", () => {
+  batchDeleteDialog.close();
+  action(() => updateSelected(async (ids) => {
+    const { deleted, failed } = await bridge.apiPost("delete", { ids });
+    const failedIds = new Set(failed);
+    for (const id of ids) if (!failedIds.has(id)) selected.delete(id);
+    for (const id of deleted) thumbnails.delete(id);
+    report("已删除 " + deleted.length + " 张表情" + (failed.length ? "，" + failed.length + " 张删除失败，可重试。" : ""));
+  }, batchDeleteIds));
+});
 function openPack(pack) {
   editingPack = pack;
   $("pack-editor-title").textContent = pack ? "管理风格包" : "新建风格包";
