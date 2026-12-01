@@ -108,8 +108,8 @@
       <fieldset>
         <legend>风格保持</legend>
         <div class="model-fields">
-          <label>刷新所需空闲时间（小时）<input id="pack_idle_hours" type="number" min="0.0166666667" max="168" step="any" required><small>默认 6 小时。连续聊天保持原包；空闲满此时间，下次对话才尝试换包。</small></label>
-          <label>更换概率（%）<input id="pack_switch_percent" type="number" min="0" max="100" step="1" required><small>默认 50%。0 为保持，100 为有其他可用包时必换。</small></label>
+          <label>自动刷新所需空闲时间（小时）<input id="pack_idle_hours" type="number" min="0.0166666667" max="168" step="any" required><small>默认 6 小时。空闲满此时间，下次对话才尝试自动换包。</small></label>
+          <label>空闲后自动换包概率（%）<input id="pack_switch_percent" type="number" min="0" max="100" step="1" required><small>默认 50%。0 关闭空闲换包，100 为有其他可用包时自动换。</small></label>
         </div>
         <small>每个会话、人格分别保持风格。当前包没有贴切素材时，AI 可以不发表情。</small>
       </fieldset>

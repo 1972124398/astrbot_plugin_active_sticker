@@ -17,11 +17,14 @@ from unittest.mock import AsyncMock, patch
 from astrbot.api.event import MessageEventResult
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import ProviderRequest
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 from astrbot.core.message.message_event_result import ResultContentType
+from astrbot.core.provider.register import llm_tools
 from astrbot_plugin_active_sticker.exports import csv_bytes, csv_cell, write_export
 from astrbot_plugin_active_sticker.expression import CHAT_EXPRESSION_PROMPT, INTENT_PROMPT, selected_ids
 from astrbot_plugin_active_sticker.library import StickerLibrary, inspect_image, vision_image, wechat_animation_gif
-from astrbot_plugin_active_sticker.main import ActiveSticker
+from astrbot_plugin_active_sticker.main import AI_PACK_SWITCH_COOLDOWN, SWITCH_PACK_TOOL, TURN, ActiveSticker
 from astrbot_plugin_active_sticker.styles import choose_pack
 from PIL import Image
 
@@ -305,10 +308,11 @@ class StickerTest(unittest.IsolatedAsyncioTestCase):
                 event = Event()
                 if kind == "bridge":
                     event.set_extra("codex_bridge", True)
-                request = ProviderRequest(system_prompt="原人格")
+                request = ProviderRequest(system_prompt="原人格", func_tool=llm_tools.get_full_tool_set())
                 await self.plugin.capture(event, request)
                 self.assertEqual(request.system_prompt, "原人格")
                 self.assertFalse(request.extra_user_content_parts)
+                self.assertIsNone(request.func_tool.get_tool(SWITCH_PACK_TOOL))
                 self.assertIsNone(event.get_extra("astrbot_plugin_active_sticker.turn"))
 
     async def test_chat_receives_only_delivered_self_expression_in_the_same_conversation(self):
@@ -622,6 +626,80 @@ class StickerTest(unittest.IsolatedAsyncioTestCase):
                 await self.plugin.after_reply(event)
                 await asyncio.gather(*list(self.plugin.tasks))
                 event.send.assert_not_called()
+
+    async def test_model_tool_switches_the_pack_used_for_the_current_reply_and_survives_reload(self):
+        single_pack = ProviderRequest(func_tool=llm_tools.get_full_tool_set())
+        self.assertIsNotNone(single_pack.func_tool.get_tool(SWITCH_PACK_TOOL))
+        await self.plugin.capture(Event(), single_pack)
+        self.assertIsNone(single_pack.func_tool.get_tool(SWITCH_PACK_TOOL))
+
+        target = self.library.save_pack("猫猫日常")
+        data = sticker_image("blue")
+        sticker, _ = self.library.add("猫.png", data, inspect_image(data), pack_id=target.id)
+        sticker = self.library.update(sticker, description="猫猫笑得停不下来")
+
+        event = Event()
+        request = ProviderRequest(func_tool=llm_tools.get_full_tool_set())
+        await self.plugin.capture(event, request)
+        turn = event.get_extra(TURN)
+        self.assertEqual(turn.pack_id, "default")
+        tool = request.func_tool.get_tool(SWITCH_PACK_TOOL)
+        registered = llm_tools.get_func(SWITCH_PACK_TOOL)
+        with patch.object(registered, "handler", self.plugin.switch_sticker_pack):
+            results = [
+                result async for result in FunctionToolExecutor.execute(
+                    tool, ContextWrapper(context=SimpleNamespace(event=event)), action="switch", pack_name="猫猫日常"
+                )
+            ]
+        self.assertIn('已切换到风格包 "猫猫日常"', results[0].content[0].text)
+        self.assertEqual(turn.pack_id, target.id)
+        self.context.llm_generate.assert_not_called()
+
+        self.expression_model([sticker.id])
+        await self.plugin.after_reply(event)
+        await asyncio.gather(*self.plugin.tasks)
+        event.send.assert_awaited_once()
+        self.assertEqual(Path(event.send.await_args.args[0].chain[0].path), self.library.path(sticker))
+
+        with patch("astrbot_plugin_active_sticker.main.StarTools.get_data_dir", return_value=self.library.root):
+            reloaded = ActiveSticker(self.context, self.plugin.config)
+        self.addAsyncCleanup(reloaded.terminate)
+        next_event = Event()
+        await reloaded.capture(next_event, ProviderRequest())
+        self.assertEqual(next_event.get_extra(TURN).pack_id, target.id)
+        self.assertIn("分钟后可再换", await reloaded.switch_sticker_pack(next_event, "switch"))
+
+    async def test_list_invalid_targets_and_cooldown_do_not_change_the_active_pack(self):
+        target = self.library.save_pack("备选")
+        self.library.save_pack("空包")
+        data = sticker_image("blue")
+        sticker, _ = self.library.add("另一张.png", data, inspect_image(data), pack_id=target.id)
+        self.library.update(sticker, description="笑翻了")
+        event = Event()
+        with (
+            patch("astrbot_plugin_active_sticker.main.time.time", return_value=10000) as clock,
+            patch("astrbot_plugin_active_sticker.styles.random.choice", side_effect=lambda choices: choices[0]),
+        ):
+            await self.plugin.capture(event, ProviderRequest())
+            listing = await self.plugin.switch_sticker_pack(event)
+            self.assertIn('其他可用风格包：["备选"]', listing)
+            self.assertIn("不可用", await self.plugin.switch_sticker_pack(event, "switch", "空包"))
+            self.assertEqual(event.get_extra(TURN).pack_id, "default")
+            self.assertIn("已切换", await self.plugin.switch_sticker_pack(event, "switch"))
+            self.assertEqual(event.get_extra(TURN).pack_id, target.id)
+
+            other_conversation = Event()
+            await self.plugin.capture(other_conversation, ProviderRequest(conversation=SimpleNamespace(cid="other")))
+            self.assertIn("已切换", await self.plugin.switch_sticker_pack(other_conversation, "switch"))
+            self.assertIn("已失效", await self.plugin.switch_sticker_pack(event, "switch"))
+
+            next_event = Event()
+            await self.plugin.capture(next_event, ProviderRequest())
+            self.assertIn("30 分钟后可再换", await self.plugin.switch_sticker_pack(next_event, "switch"))
+            self.assertEqual(next_event.get_extra(TURN).pack_id, target.id)
+            clock.return_value += AI_PACK_SWITCH_COOLDOWN
+            self.assertIn("已切换", await self.plugin.switch_sticker_pack(next_event, "switch"))
+            self.assertEqual(next_event.get_extra(TURN).pack_id, "default")
 
     async def test_pack_choice_is_saved_even_when_ai_declines_expression(self):
         pack = self.library.save_pack("猫猫")

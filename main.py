@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import random
 import tempfile
 import time
 from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from math import ceil
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -43,6 +45,8 @@ from .styles import PackLease, choose_pack
 
 NAME = "astrbot_plugin_active_sticker"
 TURN = NAME + ".turn"
+SWITCH_PACK_TOOL = "active_sticker_switch_pack"
+AI_PACK_SWITCH_COOLDOWN = 30 * 60
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,10 @@ class Turn:
     reply: str = ""
     scheduled: bool = False
     pack_id: str = ""
+
+    @property
+    def pack_key(self):
+        return json.dumps([self.persona_id, self.conversation_id])
 
 
 def message_text(value):
@@ -302,62 +310,123 @@ class ActiveSticker(Star):
                 return str(persona.get("prompt") or "")
         return request.system_prompt or ""
 
+    def available_packs(self):
+        available_ids = {item.pack_id for item in self.library.available()}
+        return {ident: pack for ident, pack in self.library.packs.items() if ident in available_ids}
+
     @filter.on_llm_request(priority=100)
     async def capture(self, event: AstrMessageEvent, request):
-        if self.closing or not self.config.get("enabled", True) or event.get_extra(TURN):
+        if event.get_extra(TURN):
             return
+        origin = event.unified_msg_origin
         envelope = event.get_extra("w1_event")
         message_id = str(event.message_obj.message_id or "")
         if (
-            event.get_extra("codex_bridge")
+            self.closing
+            or not self.config.get("enabled", True)
+            or event.get_extra("codex_bridge")
             or message_id.startswith(("codex-job:", "codex-report:", "proactive:codex_bridge:"))
             or isinstance(envelope, dict)
             and envelope.get("type") == "task_event"
+            or not self.enabled_in(origin)
         ):
+            if request.func_tool:
+                request.func_tool.remove_tool(SWITCH_PACK_TOOL)
             return
         proactive = message_id.startswith("proactive:") or any(
             event.get_extra(role) for role in ("play_together", "self_amusement")
         )
-        origin = event.unified_msg_origin
-        if not self.enabled_in(origin):
-            return
         persona_id = event.get_extra("_trace_persona_id") or ""
         conversation_id = getattr(request.conversation, "cid", "") or ""
         # Keep the character separate from the request-scoped capability instructions.
         persona = self.get_persona(event, request)[-12000:]
         session = self.sessions.setdefault(origin, Session())
-        available_packs = {item.pack_id for item in self.library.available()}
-        pack_id = choose_pack(
-            session.packs,
-            json.dumps([persona_id, conversation_id]),
-            [ident for ident in self.library.packs if ident in available_packs],
-            time.time(),
-            max(1, int(self.config.get("pack_idle_minutes", 360))) * 60,
-            max(0, min(100, int(self.config.get("pack_switch_percent", 50)))) / 100,
-        )
-        self.include_sent_stickers(request, session.sent_in(persona_id, conversation_id), pack_id)
         self.sessions.move_to_end(origin)
         if len(self.sessions) > 512:
             self.sessions.popitem(last=False)
         session.turns += 1
-        event.set_extra(
-            TURN,
-            Turn(
-                session=session,
-                number=session.turns,
-                origin=origin,
-                user="" if proactive else (event.get_message_outline() or "")[-1800:],
-                persona=persona,
-                persona_id=persona_id,
-                conversation_id=conversation_id,
-                recent=recent_dialogue(request),
-                kind="主动发言" if proactive else "聊天回复",
-                speaker="" if proactive else event.get_sender_name()[:100],
-                group_chat=bool(event.get_group_id()),
-                pack_id=pack_id,
-            ),
+        turn = Turn(
+            session=session,
+            number=session.turns,
+            origin=origin,
+            user="" if proactive else (event.get_message_outline() or "")[-1800:],
+            persona=persona,
+            persona_id=persona_id,
+            conversation_id=conversation_id,
+            recent=recent_dialogue(request),
+            kind="主动发言" if proactive else "聊天回复",
+            speaker="" if proactive else event.get_sender_name()[:100],
+            group_chat=bool(event.get_group_id()),
         )
+        available_packs = self.available_packs()
+        turn.pack_id = choose_pack(
+            session.packs,
+            turn.pack_key,
+            list(available_packs),
+            time.time(),
+            max(1, int(self.config.get("pack_idle_minutes", 360))) * 60,
+            max(0, min(100, int(self.config.get("pack_switch_percent", 50)))) / 100,
+        )
+        if len(available_packs) < 2 and request.func_tool:
+            request.func_tool.remove_tool(SWITCH_PACK_TOOL)
+        self.include_sent_stickers(request, session.sent_in(persona_id, conversation_id), turn.pack_id)
+        event.set_extra(TURN, turn)
         await self.save_sent_stickers()
+
+    @filter.llm_tool(name=SWITCH_PACK_TOOL)
+    async def switch_sticker_pack(self, event: AstrMessageEvent, action: str = "list", pack_name: str = "") -> str:
+        """查看或切换当前会话和人格使用的本地表情库风格包。
+
+        用户提议换表情库时，可以按人格和对话决定接受或拒绝。接受时调用 switch，拒绝时照常回复。
+        自己有明确理由想换风格时也可以偶尔调用。日常发表情继续用当前包，无需为了单张图或检索落空而换包。
+        换包成功后本轮附图及后续回复都会使用新包。请按工具结果描述实际状态。
+
+        Args:
+            action(string): 用 list 查看当前包和可用的其他包，用 switch 切换风格包。
+            pack_name(string): switch 的目标风格包名称。留空时随机选一个不同的可用包。
+        """
+        turn = event.get_extra(TURN)
+        if not turn or turn.origin != event.unified_msg_origin or not self.current(turn) or event.is_stopped():
+            return "这轮对话的换包入口已失效。"
+        if action not in ("list", "switch") or not isinstance(pack_name, str):
+            return "请用 list 查看风格包，或用 switch 切换。"
+
+        available = self.available_packs()
+        current_pack = available.get(turn.pack_id)
+        others = {pack.name.casefold(): pack for ident, pack in available.items() if ident != turn.pack_id}
+        if action == "list":
+            current_name = json.dumps(current_pack.name, ensure_ascii=False) if current_pack else "无可用包"
+            return f"当前风格包：{current_name}。其他可用风格包：" + json.dumps(
+                [pack.name for pack in others.values()], ensure_ascii=False
+            )
+        lease = turn.session.packs.get(turn.pack_key)
+        if turn.scheduled or lease is None:
+            return "这轮对话已无法切换风格包。"
+        name = " ".join(pack_name.split()).casefold()
+        if name and current_pack and name == current_pack.name.casefold():
+            return "当前已经在使用这个风格包。"
+        if not others:
+            return "当前没有其他可用风格包。"
+        if name and name not in others:
+            return "指定的风格包不可用。其他可用风格包：" + json.dumps(
+                [pack.name for pack in others.values()], ensure_ascii=False
+            )
+
+        now = time.time()
+        if lease.last_ai_switch is not None:
+            remaining = lease.last_ai_switch + AI_PACK_SWITCH_COOLDOWN - now
+            if remaining > 0:
+                return f"距离上次对话换包还太近，约 {ceil(remaining / 60)} 分钟后可再换。当前包继续使用。"
+        target = others[name] if name else random.choice(list(others.values()))
+        lease.pack_id = turn.pack_id = target.id
+        lease.last_activity = lease.last_ai_switch = now
+        target_name = json.dumps(target.name, ensure_ascii=False)
+        try:
+            await self.save_sent_stickers(raise_on_error=True)
+        except OSError:
+            logger.warning("主动表情暂时无法保存风格包切换记录")
+            return f"当前已切换到 {target_name}，但保存失败，重载后可能恢复原包。"
+        return f"已切换到风格包 {target_name}。"
 
     def include_sent_stickers(self, request, sent_stickers, pack_id=None):
         count = len(self.library.available(pack_id)) if pack_id != "" else 0
@@ -369,7 +438,7 @@ class ActiveSticker(Star):
                 )
             notes.append(
                 f"主动表情插件的本地表情库当前有 {count} 张可用且已描述的图片。需要表情包时优先使用这个插件。"
-                "正常回复后会自动进入表情意图判断与检索选图，无需在主对话调用工具。"
+                "正常回复后会自动进入表情意图判断与检索选图，发图无需在主对话调用工具。"
                 "微信原生收藏的查询结果只描述原生收藏，不影响这里的可用图片。"
             )
             if pack_id:
