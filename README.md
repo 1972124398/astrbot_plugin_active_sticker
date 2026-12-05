@@ -96,3 +96,7 @@ node --check astrbot_plugin_active_sticker/views/library/app.js
 ```
 
 [许可证 · 0BSD](LICENSE)
+
+## 文学艺术联动
+
+开启「画作送达后留一会儿给作品」后，文学艺术送出画作的这一轮会略过自动发表情。

@@ -508,6 +508,15 @@ class ActiveSticker(Star):
         )
 
     async def schedule_expression(self, event, result):
+        art = event.get_extra("literary_arts.delivered")
+        if (
+            self.config.get("interop_enabled", True)
+            and self.config.get("link_literary_arts", True)
+            and isinstance(art, dict)
+            and art.get("version") == 1
+            and "paint" in art.get("kinds", [art.get("kind")])
+        ):
+            return
         turn = event.get_extra(TURN)
         if not turn or turn.scheduled or not self.current(turn):
             return

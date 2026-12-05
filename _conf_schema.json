@@ -53,6 +53,12 @@
     "type": "bool",
     "default": true
   },
+  "link_literary_arts": {
+    "type": "bool",
+    "default": true,
+    "description": "画作送达后留一会儿给作品",
+    "hint": "本轮已收到文学艺术画作时，主动表情不再额外接一张图。后面的聊天按平时习惯表达。"
+  },
   "link_short_term_mood": {
     "description": "联动短期共享情绪",
     "type": "bool",
