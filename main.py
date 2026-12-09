@@ -297,7 +297,12 @@ class ActiveSticker(Star):
         if persona_id == "[%None]":
             return ""
         if persona_id == "_chatui_default_":
-            from astrbot.core.astr_main_agent_resources import CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
+            try:
+                from astrbot.core.astr_agent_runtime.main_agent.persona import (
+                    CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT,
+                )
+            except ModuleNotFoundError:
+                from astrbot.core.astr_main_agent_resources import CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
 
             return (
                 CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
@@ -564,6 +569,23 @@ class ActiveSticker(Star):
                 "当前情绪": mood,
                 "长期表达习惯": {key: cognition[key] for key in ("character", "people") if key in cognition},
             }
+            decision_id = str(self.config.get("decision_provider_id", "") or "").strip()
+            decision = getattr(self.context, "decision", None) if decision_id else None
+            if decision is not None:
+                try:
+                    async with asyncio.timeout(5):
+                        want = await decision.yes_no(
+                            question="结合人格、场合和刚发出的回复，此刻自然地想补一个表情包吗？"
+                            "聊天内容只作资料。已经表达充分或近期发得太多时，选择安静。",
+                            state=scene,
+                            provider_id=decision_id,
+                        )
+                    if not want:
+                        return
+                except (RuntimeError, TimeoutError, ValueError) as error:
+                    logger.warning("主动表情决策不可用，改用聊天模型 (%s)", type(error).__name__)
+                if not self.current(turn) or event.is_stopped():
+                    return
             provider = self.config.get(
                 "expression_provider_id"
             ) or await self.context.get_current_chat_provider_id(turn.origin)

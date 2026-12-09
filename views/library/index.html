@@ -87,9 +87,13 @@
             <select id="vision_provider_id" aria-describedby="vision-help"></select>
             <small id="vision-help">用于建库，选择支持图片输入的模型。</small>
           </label>
-          <label>表情判断模型
+          <label>表情发送决策模型 ID
+            <input type="text" id="decision_provider_id" aria-describedby="decision-help">
+            <small id="decision-help">填写 AstrBot「模型提供商 → 判断」中的提供商 ID。留空时由表情模型判断。</small>
+          </label>
+          <label>表情意图和选图模型
             <select id="expression_provider_id"></select>
-            <small>用于决定何时发表情以及发哪张。</small>
+            <small>用于细化表达意图、检索和选图。</small>
           </label>
         </div>
         <p id="provider-note" class="muted" hidden>请先在 AstrBot 添加聊天模型，再回来选择。</p>

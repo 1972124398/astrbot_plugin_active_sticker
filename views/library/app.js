@@ -573,6 +573,7 @@ $("export-pack").addEventListener("click", () => action(() => bridge.download("p
 const settingInputs = {
   enabled: $("auto-enabled"),
   vision_provider_id: $("vision_provider_id"),
+  decision_provider_id: $("decision_provider_id"),
   expression_provider_id: $("expression_provider_id"),
   expression_style: $("expression_style"),
   burst_limit: $("burst_limit"),

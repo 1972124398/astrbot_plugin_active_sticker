@@ -18,7 +18,6 @@ from astrbot.api.event import MessageEventResult
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import ProviderRequest
 from astrbot.core.agent.run_context import ContextWrapper
-from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 from astrbot.core.message.message_event_result import ResultContentType
 from astrbot.core.provider.register import llm_tools
 from astrbot_plugin_active_sticker.exports import csv_bytes, csv_cell, write_export
@@ -27,6 +26,11 @@ from astrbot_plugin_active_sticker.library import StickerLibrary, inspect_image,
 from astrbot_plugin_active_sticker.main import AI_PACK_SWITCH_COOLDOWN, SWITCH_PACK_TOOL, TURN, ActiveSticker
 from astrbot_plugin_active_sticker.styles import choose_pack
 from PIL import Image
+
+try:
+    from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+except ModuleNotFoundError:
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
 
 
 def sticker_image(color="red"):
@@ -350,6 +354,29 @@ class StickerTest(unittest.IsolatedAsyncioTestCase):
         another_request = ProviderRequest(conversation=conversation)
         await self.plugin.capture(another_persona, another_request)
         self.assertNotIn("亲自选择并发出了", another_request.extra_user_content_parts[0].text)
+
+    async def test_decision_model_can_skip_expression_or_fall_back_to_chat(self):
+        self.plugin.config["decision_provider_id"] = " sticker-judge "
+        decide = AsyncMock(side_effect=[False, RuntimeError("unavailable")])
+        self.context.decision = SimpleNamespace(yes_no=decide)
+        self.expression_model([self.item.id])
+
+        silent = Event()
+        await self.plugin.capture(silent, ProviderRequest(prompt="真好笑"))
+        await self.plugin.after_reply(silent)
+        await asyncio.gather(*list(self.plugin.tasks))
+        self.assertEqual(decide.await_args.kwargs["provider_id"], "sticker-judge")
+        self.context.llm_generate.assert_not_awaited()
+        silent.send.assert_not_awaited()
+
+        fallback = Event()
+        fallback.message_obj.message_id = "fallback-message"
+        await self.plugin.capture(fallback, ProviderRequest(prompt="真好笑"))
+        await self.plugin.after_reply(fallback)
+        await asyncio.gather(*list(self.plugin.tasks))
+        self.assertEqual(decide.await_count, 2)
+        self.assertEqual(self.context.llm_generate.await_count, 2)
+        fallback.send.assert_awaited_once()
 
     async def test_streaming_waits_for_completion_and_model_may_choose_silence(self):
         self.context.llm_generate.return_value = SimpleNamespace(completion_text='{"want":false}')
