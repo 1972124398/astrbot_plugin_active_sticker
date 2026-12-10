@@ -350,11 +350,12 @@ class ActiveSticker(Star):
         if len(self.sessions) > 512:
             self.sessions.popitem(last=False)
         session.turns += 1
+        merged = event.get_extra("san_si_er_xing.merged_dialogue.v1") or {}
         turn = Turn(
             session=session,
             number=session.turns,
             origin=origin,
-            user="" if proactive else (event.get_message_outline() or "")[-1800:],
+            user="" if proactive else (merged.get("text") or event.get_message_outline() or "")[-1800:],
             persona=persona,
             persona_id=persona_id,
             conversation_id=conversation_id,
@@ -513,6 +514,8 @@ class ActiveSticker(Star):
         )
 
     async def schedule_expression(self, event, result):
+        if event.get_extra("san_si_er_xing.superseded"):
+            return
         art = event.get_extra("literary_arts.delivered")
         if (
             self.config.get("interop_enabled", True)
@@ -532,6 +535,7 @@ class ActiveSticker(Star):
             return
         turn.scheduled = True
         task = asyncio.create_task(self.express(event, turn))
+        event.set_extra("active_sticker.expression_task", task)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         # These request-scoped adapters close delivery when their pipeline exits.
