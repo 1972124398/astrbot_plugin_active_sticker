@@ -40,6 +40,7 @@ from .library import (
     vision_image,
     wechat_animation_gif,
 )
+from .model_options import add_decision_model_options
 from .retrieval import CATEGORIES, category_names, inferred_categories, retrieval_fields
 from .styles import PackLease, choose_pack
 
@@ -120,6 +121,7 @@ class ActiveSticker(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
+        add_decision_model_options(context, config, ("decision_provider_id",))
         self.library = StickerLibrary(StarTools.get_data_dir(NAME))
         self.sessions = OrderedDict()
         self.sending = {}
@@ -781,15 +783,22 @@ class ActiveSticker(Star):
 
     async def web_settings(self):
         providers = []
-        for provider in self.context.get_all_providers():
-            meta = provider.meta()
-            providers.append(
-                {
-                    "id": meta.id,
-                    "model": meta.model,
-                    "vision": "image" in (provider.provider_config.get("modalities") or []),
-                }
-            )
+        for kind, instances in (
+            ("chat", self.context.get_all_providers()),
+            ("decision", self.context.provider_manager.decision_provider_insts),
+        ):
+            for provider in instances:
+                meta = provider.meta()
+                providers.append(
+                    {
+                        "id": meta.id,
+                        "model": meta.model,
+                        "source": provider.provider_config.get("provider_source_id") or meta.type,
+                        "kind": kind,
+                        "vision": "image" in (provider.provider_config.get("modalities") or []),
+                    }
+                )
+        providers.sort(key=lambda entry: (entry["model"] or entry["id"], entry["source"] or "", entry["id"]))
         values = {key: self.config.get(key, spec["default"]) for key, spec in self.config.schema.items()}
         return json_response({"values": values, "providers": providers})
 

@@ -5,8 +5,8 @@
     "default": true
   },
   "decision_provider_id": {
-    "description": "表情发送决策模型 ID",
-    "hint": "选择或填写 AstrBot「模型提供商 → 判断」中的提供商 ID，用于判断是否想发表情。留空或决策服务不可用时沿用表情模型。",
+    "description": "表情发送决策模型",
+    "hint": "从 AstrBot「模型提供商 → 判断」中选择具体模型。新增判断模型后，重载插件可刷新候选项。用于判断是否想发表情。留空或决策服务不可用时沿用表情模型。",
     "type": "string",
     "_special": "select_provider_decision",
     "default": ""

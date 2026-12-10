@@ -589,8 +589,10 @@ let loadingSettings = false;
 
 function providerOptions(input, providers, selected, fallback) {
   input.replaceChildren(new Option(fallback, ""));
-  for (const { id, model, vision } of providers) {
-    const label = model && model !== id ? id + " · " + model : id;
+  for (const { id, model, source, vision } of providers) {
+    const name = model || id;
+    const details = [...new Set([source, id])].filter((part) => part && part !== name);
+    const label = details.length ? name + " · " + details.join(" / ") : name;
     const marked = input === settingInputs.vision_provider_id && vision ? label + "（支持图片）" : label;
     input.add(new Option(marked, id));
   }
@@ -613,13 +615,17 @@ async function loadSettings() {
   $("settings-status").textContent = "正在读取设置…";
   try {
     const { values, providers } = await bridge.apiGet("settings");
-    providerOptions(settingInputs.vision_provider_id, providers, values.vision_provider_id, "自动选择支持图片的模型");
-    providerOptions(settingInputs.expression_provider_id, providers, values.expression_provider_id, "跟随会话模型");
+    const chatModels = providers.filter(({ kind }) => kind === "chat");
+    const decisions = providers.filter(({ kind }) => kind === "decision");
+    const visionModels = [...chatModels].sort((a, b) => Number(b.vision) - Number(a.vision));
+    providerOptions(settingInputs.vision_provider_id, visionModels, values.vision_provider_id, "自动选择支持图片的模型");
+    providerOptions(settingInputs.expression_provider_id, chatModels, values.expression_provider_id, "跟随会话模型");
+    providerOptions(settingInputs.decision_provider_id, decisions, values.decision_provider_id, "由表情模型判断");
     for (const [key, input] of Object.entries(settingInputs)) {
       if (input.type === "checkbox") input.checked = values[key];
       else input.value = key === "pack_idle_minutes" ? values[key] / 60 : values[key];
     }
-    $("provider-note").hidden = providers.length > 0;
+    $("provider-note").hidden = chatModels.length > 0;
     updateLinkToggles();
     savedSettings = values;
     $("settings-fields").hidden = false;
