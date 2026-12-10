@@ -109,6 +109,14 @@ class StickerTest(unittest.IsolatedAsyncioTestCase):
         item, _ = self.library.add("笑出屏幕.png", data, inspect_image(data))
         self.item = self.library.update(item, description="忍不住爆笑", tags=("笑场",))
 
+    async def test_expression_reads_the_punchline_from_merged_messages(self):
+        event = Event()
+        event.set_extra("san_si_er_xing.merged_dialogue.v1", {
+            "text": "这个梗也太好笑了\n猫把键盘当成了自动投食机",
+        })
+        await self.plugin.capture(event, ProviderRequest(prompt="合并后的模型提示"))
+        self.assertEqual(event.get_extra(TURN).user, "这个梗也太好笑了\n猫把键盘当成了自动投食机")
+
     async def test_companion_cleanup_invalidates_turn_and_removes_receipts(self):
         event = Event()
         self.expression_model([self.item.id])
